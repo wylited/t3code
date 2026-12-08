@@ -22,10 +22,6 @@ concurrency:
   group: nix-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  # Cachix cache name for this fork, set as a repository variable.
-  CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-
 jobs:
   build:
     name: Build (${{ matrix.system }})
@@ -55,14 +51,6 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = true
-
-      - name: Set up Cachix
-        if: vars.CACHIX_CACHE != ''
-        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
-        with:
-          name: ${{ vars.CACHIX_CACHE }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          extraPullNames: nix-community
 
       - name: Build t3
         # A dependency change moves the pnpmDeps hash. Capture Nix's got/expected
@@ -121,24 +109,36 @@ jobs:
       - name: Flake check
         run: nix flake check --print-build-logs --keep-going
 
-      - name: Push closures to Cachix
-        if: vars.CACHIX_CACHE != ''
-        run: |
-          set -euo pipefail
-          for link in result-*; do
-            cachix push "$CACHIX_CACHE" "$(nix path-info "$link")"
-          done
-
-      - name: Attach the CLI archive to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Package the CLI
         run: |
           set -euo pipefail
           version=$(nix eval --raw .#packages.${{ matrix.system }}.t3.version)
           archive="t3-${version}-nix-${{ matrix.system }}.tar.gz"
           tar -czf "$archive" -C result-t3 .
-          gh release upload "$GITHUB_REF_NAME" "$archive" --clobber
+          echo "CLI_ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      # Artifacts are GitHub-hosted build output, not a Nix substituter: a
+      # consumer downloads one and unpacks it, or builds the flake itself.
+      - name: Upload the CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3-${{ matrix.system }}
+          path: ${{ env.CLI_ARCHIVE }}
+          if-no-files-found: error
+
+      - name: Upload the desktop app
+        if: matrix.desktop
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3code-desktop-${{ matrix.system }}
+          path: result-desktop
+          if-no-files-found: error
+
+      - name: Attach the CLI archive to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$CLI_ARCHIVE" --clobber
 
   nixpkgs-bump:
     name: Weekly nixpkgs bump

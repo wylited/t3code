@@ -75,7 +75,6 @@
           packages = [
             pkgs.nix
             pkgs.git
-            pkgs.cachix
             pkgs.jq
           ];
         };
