@@ -4,7 +4,6 @@
   src,
   pnpmDeps,
   version,
-  pnpm,
 }:
 pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "t3";
@@ -15,6 +14,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     "t3..."
     "@t3tools/web..."
   ];
+
+  # The lockfile may carry a catalog specifier nixpkgs' pnpm reads literally.
+  prePnpmInstall = ''
+    pnpmInstallFlags+=(--fix-lockfile)
+  '';
 
   nativeBuildInputs = [
     pkgs.nodejs_26
