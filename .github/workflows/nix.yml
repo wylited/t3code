@@ -1,0 +1,183 @@
+name: Nix
+
+# CI is the only builder for the Nix packages: every branch is built on Linux and
+# macOS, and nothing here is expected to build on a maintainer's machine.
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  workflow_dispatch:
+  schedule:
+    # The nixpkgs input moves weekly, not on every commit.
+    - cron: "0 7 * * 1"
+
+permissions:
+  contents: read
+
+# A hash repair pushes a commit to the branch it is building, which starts a new
+# run on the same ref. Queuing instead of cancelling keeps this run alive.
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Cachix cache name for this fork, set as a repository variable.
+  CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+            desktop: false
+          - system: aarch64-darwin
+            runner: macos-14
+            desktop: true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    # Write access lets a dependency change commit its repaired hash back to the
+    # branch, and lets a v* tag attach the CLI archive to its release.
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Set up Cachix
+        if: vars.CACHIX_CACHE != ''
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          extraPullNames: nix-community
+
+      - name: Build t3
+        # A dependency change moves the pnpmDeps hash. Capture Nix's got/expected
+        # mismatch, rewrite the hash, rebuild, and commit the fix to the branch.
+        run: |
+          set -o pipefail
+          if nix build .#t3 --print-build-logs --out-link result-t3 2>&1 | tee nix-build-t3.log; then
+            exit 0
+          fi
+          if ! grep -q "hash mismatch" nix-build-t3.log; then
+            echo "::error::nix build failed for a reason other than a pnpmDeps hash mismatch"
+            exit 1
+          fi
+          if [ "${GITHUB_REF#refs/heads/}" != "$GITHUB_REF" ]; then
+            scripts/nix-repair-pnpm-deps.sh --commit
+          else
+            scripts/nix-repair-pnpm-deps.sh
+            echo "::error::pnpmDeps hash changed; run scripts/nix-repair-pnpm-deps.sh --commit on the branch"
+            exit 1
+          fi
+          nix build .#t3 --print-build-logs --out-link result-t3
+
+      - name: Build t3code-desktop
+        if: matrix.desktop
+        run: nix build .#t3code-desktop --print-build-logs --out-link result-desktop
+
+      - name: Print t3 --version
+        run: ./result-t3/bin/t3 --version
+
+      - name: Assert the build cannot self-update and ships no updater feed
+        run: |
+          set -euo pipefail
+          version=$(nix eval --raw .#packages.${{ matrix.system }}.t3.version)
+          t3_version=$(./result-t3/bin/t3 --version)
+          case "$t3_version" in
+            *"$version"*) ;;
+            *)
+              echo "::error::t3 --version '$t3_version' does not report $version"
+              exit 1
+              ;;
+          esac
+          # The wrapper must not point the CLI at a release channel other than the
+          # packaged one; self-update would replace the Nix store closure.
+          if grep -q "T3CODE_RELEASE_BASE_URL" result-t3/bin/t3; then
+            echo "::error::the t3 wrapper bakes an update channel override"
+            exit 1
+          fi
+          results=result-t3
+          if [ -e result-desktop ]; then results="$results result-desktop"; fi
+          # app-update.yml is what makes the Electron updater reachable.
+          if find $results \( -name app-update.yml -o -name dev-app-update.yml \) -print | grep -q .; then
+            echo "::error::an Electron updater feed is packaged in the build output"
+            exit 1
+          fi
+
+      - name: Flake check
+        run: nix flake check --print-build-logs --keep-going
+
+      - name: Push closures to Cachix
+        if: vars.CACHIX_CACHE != ''
+        run: |
+          set -euo pipefail
+          for link in result-*; do
+            cachix push "$CACHIX_CACHE" "$(nix path-info "$link")"
+          done
+
+      - name: Attach the CLI archive to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(nix eval --raw .#packages.${{ matrix.system }}.t3.version)
+          archive="t3-${version}-nix-${{ matrix.system }}.tar.gz"
+          tar -czf "$archive" -C result-t3 .
+          gh release upload "$GITHUB_REF_NAME" "$archive" --clobber
+
+  nixpkgs-bump:
+    name: Weekly nixpkgs bump
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Update nixpkgs and open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          nix flake update nixpkgs
+          if git diff --quiet -- flake.lock; then
+            echo "nixpkgs is already at its latest revision"
+            exit 0
+          fi
+          branch="chore/nixpkgs-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add flake.lock
+          git commit -m "chore(nix): bump nixpkgs flake input"
+          git push origin "$branch"
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "chore(nix): bump nixpkgs" \
+            --body "Weekly bump of the \`nixpkgs\` flake input. The Nix workflow builds it on both systems before merge." \
+            || echo "::warning::no pull request created; one may already exist for $branch"
