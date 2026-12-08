@@ -1,0 +1,128 @@
+name: Nix (macOS)
+
+# The darwin half of the Nix build, kept out of nix.yml so a hosted macOS runner
+# queued on capacity cannot hold a Linux branch red. It runs when the inputs it
+# actually validates change (the flake, the lockfiles), on release tags, and on
+# the weekly tick; a product commit cannot change the darwin result.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/nix-darwin.yml"
+      - "flake.lock"
+      - "flake.nix"
+      - "nix/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "**/package.json"
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-darwin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (aarch64-darwin)
+    runs-on: macos-15
+    timeout-minutes: 90
+    # A v* tag attaches the CLI archive to its release.
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            max-jobs = auto
+
+      - name: Restore and cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/**', '**/package.json') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+
+      - name: Read the package version
+        run: |
+          set -euo pipefail
+          version=$(nix eval --raw .#packages.aarch64-darwin.t3.version)
+          echo "T3_VERSION=$version" >> "$GITHUB_ENV"
+          echo "CLI_ARCHIVE=t3-${version}-nix-aarch64-darwin.tar.gz" >> "$GITHUB_ENV"
+
+      # The Linux workflow owns nix/pnpm-deps-hash.nix and repairs it on the same
+      # commit, so a mismatch here is news: report the hash this system built
+      # instead of pushing a second repair that would race that one.
+      - name: Build t3
+        run: |
+          set -o pipefail
+          if nix build .#t3 --print-build-logs --out-link result-t3 2>&1 | tee nix-build-t3.log; then
+            exit 0
+          fi
+          if grep -q "hash mismatch" nix-build-t3.log; then
+            got=$(sed -n 's/.*got: *\(sha256-[A-Za-z0-9+/=]*\).*/\1/p' nix-build-t3.log | tail -n 1)
+            echo "::error::pnpmDeps hash mismatch on aarch64-darwin (got ${got}). nix.yml repairs the shared hash on the same commit; if darwin genuinely diverges, set that entry by hand and explain why."
+          fi
+          exit 1
+
+      - name: Build t3code-desktop
+        run: nix build .#t3code-desktop --print-build-logs --out-link result-desktop
+
+      - name: Assert the build cannot self-update and ships no updater feed
+        run: |
+          set -euo pipefail
+          t3_version=$(./result-t3/bin/t3 --version)
+          echo "t3 --version: $t3_version"
+          case "$t3_version" in
+            *"$T3_VERSION"*) ;;
+            *)
+              echo "::error::t3 --version '$t3_version' does not report $T3_VERSION"
+              exit 1
+              ;;
+          esac
+          if grep -q "T3CODE_RELEASE_BASE_URL" result-t3/bin/t3; then
+            echo "::error::the t3 wrapper bakes an update channel override"
+            exit 1
+          fi
+          # app-update.yml is what makes the Electron updater reachable.
+          if find result-t3 result-desktop \( -name app-update.yml -o -name dev-app-update.yml \) -print | grep -q .; then
+            echo "::error::an Electron updater feed is packaged in the build output"
+            exit 1
+          fi
+
+      - name: Flake check
+        run: nix flake check --print-build-logs --keep-going
+
+      - name: Package the CLI
+        run: tar -czf "$CLI_ARCHIVE" -C result-t3 .
+
+      - name: Upload the CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3-aarch64-darwin
+          path: ${{ env.CLI_ARCHIVE }}
+          if-no-files-found: error
+
+      - name: Upload the desktop app
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3code-desktop-aarch64-darwin
+          path: result-desktop
+          if-no-files-found: error
+
+      - name: Attach the CLI archive to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$CLI_ARCHIVE" --clobber

@@ -2,15 +2,18 @@
 # Repairs nix/pnpm-deps-hash.nix after a dependency change.
 #
 # Nix reports a fixed-output hash mismatch as `got: sha256-...`. This script
-# builds .#pnpmDeps, captures that hash, rewrites the entry for the current
-# system, and rebuilds. With --commit it commits the repaired hash and pushes,
-# rebasing and retrying if the branch moved while the build ran.
+# captures that hash, rewrites the entry for the current system, and rebuilds.
+# With --commit it commits the repaired hash and pushes, rebasing and retrying if
+# the branch moved while the build ran, and treating a repair that landed
+# upstream first as success instead of a conflict.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/nix-repair-pnpm-deps.sh [--commit] [--no-push]
+Usage: scripts/nix-repair-pnpm-deps.sh [--from-log FILE] [--commit] [--no-push]
 
+  --from-log  Read the got-hash from a build log that already failed on a
+              mismatch, instead of rebuilding pnpmDeps to reproduce it.
   --commit    Commit the repaired hash. Pushes unless --no-push is given.
   --no-push   With --commit, stop after committing.
 
@@ -28,9 +31,18 @@ attribute=${ATTRIBUTE:-pnpmDeps}
 system=${SYSTEM:-$(nix eval --impure --raw --expr builtins.currentSystem)}
 commit=false
 push=true
+from_log=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --from-log)
+      if [ $# -lt 2 ]; then
+        echo "error: --from-log needs a file" >&2
+        exit 2
+      fi
+      from_log=$2
+      shift
+      ;;
     --commit) commit=true ;;
     --no-push) push=false ;;
     -h | --help)
@@ -54,7 +66,13 @@ build() {
   nix build ".#${attribute}" --no-link --print-build-logs 2>&1 | tee "$log"
 }
 
-if build; then
+if [ -n "$from_log" ]; then
+  if [ ! -f "$from_log" ]; then
+    echo "error: $from_log does not exist" >&2
+    exit 1
+  fi
+  cp "$from_log" "$log"
+elif build; then
   echo "The pnpm dependency hash for ${system} is already correct."
   exit 0
 fi
@@ -111,7 +129,9 @@ if [ -z "$(git config user.email || true)" ]; then
   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 fi
 
-git commit -m "chore(nix): update pnpmDeps hash for ${system}" -m \
+# [skip ci] keeps the repair from queueing a run that would only re-read the file
+# it just wrote; the run that pushed it carries on and builds the repaired tree.
+git commit -m "chore(nix): update pnpmDeps hash for ${system} [skip ci]" -m \
   "Nix reported a fixed-output hash mismatch after a dependency change; this is the hash it built."
 
 if ! $push; then
@@ -125,16 +145,30 @@ if [ "$branch" = "HEAD" ]; then
   exit 1
 fi
 
+# True when the branch already carries this hash for this system, which means
+# another run repaired it first and this commit is redundant.
+origin_has_repair() {
+  git show "origin/${branch}:${hash_file}" 2>/dev/null | awk -v sys="$system" -v hash="$hash" '
+    $0 ~ "^[[:space:]]*" sys "[[:space:]]*=" { if (index($0, hash) > 0) found = 1 }
+    END { exit !found }
+  '
+}
+
 for attempt in 1 2 3; do
   if git push origin "HEAD:${branch}"; then
     echo "Pushed the hash repair to ${branch}."
     exit 0
   fi
-  echo "push rejected; rebasing onto origin/${branch} (attempt ${attempt})" >&2
+  echo "push rejected; fetching origin/${branch} (attempt ${attempt})" >&2
   git fetch origin "$branch"
+  if origin_has_repair; then
+    git reset --hard "origin/${branch}" >/dev/null
+    echo "origin/${branch} already carries ${hash} for ${system}; nothing to push."
+    exit 0
+  fi
   if ! git rebase "origin/${branch}"; then
     git rebase --abort || true
-    echo "error: could not rebase the hash repair onto origin/${branch}" >&2
+    echo "error: could not rebase the hash repair onto origin/${branch}; set ${system} in ${hash_file} to ${hash} by hand" >&2
     exit 1
   fi
 done
