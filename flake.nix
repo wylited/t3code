@@ -21,16 +21,38 @@
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
+          # nixpkgs may lag the pnpm the repo pins in packageManager, and pnpm
+          # compares catalog specifiers literally across versions. The tarball
+          # is the JS distribution; no Rust side is needed to install a lockfile.
+          pnpm = pkgs.stdenvNoCC.mkDerivation {
+            pname = "pnpm";
+            version = "12.26.0";
+            src = pkgs.fetchurl {
+              url = "https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz";
+              hash = "sha256-Tv9O5LFESX8N+Z2CLnqg06VG/ViAutFVqHNlvHYX7WQ=";
+            };
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out/libexec/pnpm $out/bin
+              cp -R . $out/libexec/pnpm
+              chmod -R u+w $out/libexec/pnpm
+              makeWrapper ${pkgs.nodejs}/bin/node $out/bin/pnpm \
+                --add-flags $out/libexec/pnpm/bin/pnpm.mjs
+              if [ -f $out/libexec/pnpm/bin/pnpx.mjs ]; then
+                ln -s pnpm $out/bin/pnpx
+              fi
+              runHook postInstall
+            '';
+            passthru = { nodejs-slim = pkgs.nodejs-slim; };
+          };
           sources = import ./nix/source.nix {
             lib = pkgs.lib;
             root = ./.;
           };
           pnpmDeps = pkgs.fetchPnpmDeps {
             pname = "t3code";
-            inherit version;
-            # nixpkgs' pnpm may read a catalog specifier in the lockfile
-            # literally; let it repair that in the sandbox instead of failing.
-            pnpmInstallFlags = [ "--fix-lockfile" ];
+            inherit pnpm version;
             src = sources.deps;
             hash = pnpmDepsHashes.${system};
             fetcherVersion = 5;
@@ -44,11 +66,11 @@
           };
           t3 = pkgs.callPackage ./nix/t3.nix {
             src = sources.build;
-            inherit pnpmDeps version;
+            inherit pnpm pnpmDeps version;
           };
           t3code-desktop = pkgs.callPackage ./nix/desktop.nix {
             src = sources.build;
-            inherit pnpmDeps version;
+            inherit pnpm pnpmDeps version;
           };
         in
         { inherit t3 pnpmDeps; } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { inherit t3code-desktop; }
