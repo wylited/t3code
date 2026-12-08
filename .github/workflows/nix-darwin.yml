@@ -1,10 +1,26 @@
 name: Nix (macOS)
 
 # The darwin half of the Nix build, kept out of nix.yml so a hosted macOS runner
-# queued on capacity cannot hold a Linux branch red. It runs when the inputs it
-# actually validates change (the flake, the lockfiles), on release tags, and on
-# the weekly tick; a product commit cannot change the darwin result.
+# queued on capacity cannot hold a Linux branch red. It only runs when the inputs
+# it validates change (the flake, the lockfiles, the manifests), so a product
+# commit does not queue macOS minutes at all.
 on:
+  # A push is the trigger that reads this file from the pushed branch, so it is
+  # what actually runs on a work branch or a fork. It fires when the inputs the
+  # darwin build validates change, or on a release tag.
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+    paths:
+      - ".github/workflows/nix-darwin.yml"
+      - "flake.lock"
+      - "flake.nix"
+      - "nix/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "**/package.json"
   pull_request:
     paths:
       - ".github/workflows/nix-darwin.yml"
@@ -14,9 +30,6 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "**/package.json"
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
   schedule:
     - cron: "0 7 * * 1"
@@ -51,7 +64,7 @@ jobs:
       - name: Restore and cache the Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/**', '**/package.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/**', '**/package.json', '**/*.tgz') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
       - name: Read the package version

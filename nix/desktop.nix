@@ -60,8 +60,10 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     # The desktop main process treats Resources/app as the repo root: the server
     # entry and its web client sit under apps/server/dist, and each package keeps
     # its own production node_modules beside it.
-    pnpm --filter @t3tools/desktop --prod --offline deploy --legacy "$app/apps/desktop"
-    pnpm --filter t3 --prod --offline deploy --legacy "$app/apps/server"
+    # Same offline constraint as nix/t3.nix: deploy from the lockfile, without the
+    # legacy re-resolution that needs registry metadata, and without scripts.
+    pnpm --filter @t3tools/desktop --prod --offline deploy --ignore-scripts "$app/apps/desktop"
+    pnpm --filter t3 --prod --offline deploy --ignore-scripts "$app/apps/server"
 
     plutil -replace CFBundleName -string "T3 Code" "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "T3 Code" "$app/Contents/Info.plist"

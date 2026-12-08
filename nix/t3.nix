@@ -37,7 +37,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/lib
-    pnpm --filter t3 --prod --offline deploy --legacy $out/lib/t3
+    # `--legacy` re-resolves the workspace inside the target directory, which needs
+    # the registry metadata mirror that an offline build never has. Without it the
+    # deploy installs straight from the lockfile. `--ignore-scripts` keeps the
+    # deploy from fetching anything; the packages ship their prebuilt binaries.
+    pnpm --filter t3 --prod --offline deploy --ignore-scripts $out/lib/t3
     mkdir -p $out/bin
     makeWrapper ${pkgs.nodejs_26}/bin/node $out/bin/t3 \
       --add-flags "$out/lib/t3/dist/bin.mjs" \
