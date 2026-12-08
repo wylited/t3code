@@ -19,18 +19,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
 
   nativeBuildInputs = [
     pkgs.nodejs_26
-    pkgs.pnpm
+    pnpm
     pkgs.pnpmConfigHook
   ];
 
   buildInputs = [ pkgs.electron ];
-
-  # The lockfile records resolved versions for some catalog specifiers, which a
-  # frozen install rejects; the pnpm fetcher installs with --force for the same
-  # reason.
-  prePnpmInstall = ''
-    pnpmInstallFlags+=(--force)
-  '';
 
   buildPhase = ''
     runHook preBuild
