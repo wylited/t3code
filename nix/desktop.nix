@@ -15,6 +15,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     "@t3tools/desktop..."
     "t3..."
     "@t3tools/web..."
+    "@t3tools/scripts..."
   ];
 
   nativeBuildInputs = [

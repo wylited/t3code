@@ -14,6 +14,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   pnpmWorkspaces = [
     "t3..."
     "@t3tools/web..."
+    "@t3tools/scripts..."
   ];
 
   nativeBuildInputs = [

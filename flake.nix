@@ -88,6 +88,7 @@
               "t3..."
               "@t3tools/web..."
               "@t3tools/desktop..."
+              "@t3tools/scripts..."
             ];
           };
           t3 = pkgs.callPackage ./nix/t3.nix {
