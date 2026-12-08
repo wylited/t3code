@@ -21,13 +21,22 @@
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
+          # The repo pins pnpm in packageManager; nixpkgs may lag a patch release,
+          # and pnpm compares catalog specifiers differently across versions.
+          pnpm = pkgs.pnpm.overrideAttrs (old: {
+            version = "12.26.0";
+            src = pkgs.fetchurl {
+              url = "https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz";
+              hash = "sha256-Tv9O5LFESX8N+Z2CLnqg06VG/ViAutFVqHNlvHYX7WQ=";
+            };
+          });
           sources = import ./nix/source.nix {
             lib = pkgs.lib;
             root = ./.;
           };
           pnpmDeps = pkgs.fetchPnpmDeps {
             pname = "t3code";
-            inherit version;
+            inherit pnpm version;
             src = sources.deps;
             hash = pnpmDepsHashes.${system};
             fetcherVersion = 5;
@@ -41,11 +50,11 @@
           };
           t3 = pkgs.callPackage ./nix/t3.nix {
             src = sources.build;
-            inherit pnpmDeps version;
+            inherit pnpm pnpmDeps version;
           };
           t3code-desktop = pkgs.callPackage ./nix/desktop.nix {
             src = sources.build;
-            inherit pnpmDeps version;
+            inherit pnpm pnpmDeps version;
           };
         in
         { inherit t3 pnpmDeps; } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { inherit t3code-desktop; }
