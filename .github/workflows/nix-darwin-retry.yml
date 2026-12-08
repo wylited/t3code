@@ -1,0 +1,99 @@
+name: Nix (macOS) retry
+
+# GitHub's macOS arm64 pool is capacity constrained, and a job that is dropped
+# from the queue leaves a branch with a cancelled check that never ran anything.
+# This requeues exactly that case and nothing else.
+#
+# The gates, in order, are what stop it from becoming a loop:
+#   * the finished run must be `cancelled` or `failure`,
+#   * no job in it may have touched a runner (no runner name, no steps), so a
+#     build that ran and failed is never requeued,
+#   * the ref must still point at the commit that run built, so a requeue cannot
+#     cancel a newer run on the same ref and cannot resurrect a deleted branch,
+#   * `run_attempt` must be at most 2, which allows three attempts in total.
+# A rerun completes and fires this workflow again, so the attempt gate is the
+# loop bound rather than an assumption about how the rerun was requested.
+#
+# `workflow_run` is only dispatched for a workflow file that exists on the default
+# branch, so this file does nothing from a work branch: it starts guarding darwin
+# runs once it is on main.
+on:
+  workflow_run:
+    workflows: ["Nix (macOS)"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+# Two triggers for one run would requeue it twice.
+concurrency:
+  group: nix-darwin-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  requeue:
+    name: Requeue a macOS run that never got a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled' ||
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      MAX_ATTEMPTS: 3
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+
+    steps:
+      - name: Decide whether this run was dropped by the queue
+        id: decide
+        run: |
+          set -euo pipefail
+          echo "requeue=false" >> "$GITHUB_OUTPUT"
+
+          if [ "$ATTEMPT" -gt $((MAX_ATTEMPTS - 1)) ]; then
+            echo "::notice::run $RUN_ID already used $ATTEMPT of $MAX_ATTEMPTS attempts and still got no runner. macOS capacity has not returned; leaving it for a person."
+            exit 0
+          fi
+
+          # A job that reached a runner records the runner's name, and a job that
+          # started records its steps. Either one means this failure is the build's,
+          # not the queue's.
+          started=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --paginate \
+            --jq '[.jobs[] | select((((.runner_name // "") | length) > 0) or (((.steps // []) | length) > 0))] | length')
+          if [ "$started" != "0" ]; then
+            echo "::notice::run $RUN_ID reached a runner, so this is a build result; not requeueing."
+            exit 0
+          fi
+
+          # Requeueing an old commit would re-enter the workflow's own concurrency
+          # group and cancel the run that owns the ref now.
+          tip=$(gh api "repos/$REPO/commits/$HEAD_BRANCH" --jq .sha 2>/dev/null || true)
+          if [ -z "$tip" ] || [ "$tip" != "$HEAD_SHA" ]; then
+            echo "::notice::$HEAD_BRANCH no longer points at $HEAD_SHA, so a newer run owns the macOS build; not requeueing."
+            exit 0
+          fi
+
+          echo "requeue=true" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the queue to move
+        if: steps.decide.outputs.requeue == 'true'
+        # A rerun joins the back of the same queue. Waiting past the burst that
+        # cancelled this run costs five minutes of the cheapest runner instead of
+        # spending one of the three attempts immediately.
+        run: sleep 300
+
+      - name: Requeue the run
+        if: steps.decide.outputs.requeue == 'true'
+        run: |
+          set -euo pipefail
+          # A job the queue dropped reports `cancelled`, not `failed`, while the run
+          # around it reports `failure`, so `--failed` has no failed job to rerun.
+          # This workflow has one job, so a full rerun is the same thing anyway.
+          gh run rerun "$RUN_ID" --repo "$REPO"
+          echo "::notice::requeued run $RUN_ID on $HEAD_BRANCH (attempt $((ATTEMPT + 1)) of $MAX_ATTEMPTS)."
