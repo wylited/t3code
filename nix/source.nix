@@ -14,6 +14,9 @@ let
         (root + "/.pnpmfile.cjs")
         (lib.fileset.maybeMissing (root + "/.npmrc"))
         (lib.fileset.maybeMissing (root + "/patches"))
+        # pnpm resolves file: dependencies from the store even when their
+        # workspace is filtered out, so local tarballs must be in this source.
+        (lib.fileset.fileFilter (file: lib.hasSuffix ".tgz" file.name) root)
         (lib.fileset.fileFilter (file: file.name == "package.json") root)
       ])
       # A local install in the source tree must not change the dependency hash.
