@@ -49,13 +49,15 @@ jobs:
             max-jobs = auto
 
       # Without this the pnpm derivation, the dependency fetch and the nodejs
-      # closure are rebuilt every run. The key covers the inputs that decide them
-      # (the fetcher hash follows the lockfile and every manifest), so a product
-      # commit reuses the store it needs and a dependency change starts fresh.
+      # closure are rebuilt every run. The key is the dependency source nix/source.nix
+      # hashes for pnpmDeps plus the flake, so a product commit reuses the store it
+      # needs and a dependency change cannot restore a fetch for other inputs.
+      # (A pnpmDeps path is content-addressed by the hash in nix/pnpm-deps-hash.nix,
+      # so a restored path is either the tree those inputs produce or a miss.)
       - name: Restore and cache the Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/**', '**/package.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/**', '**/package.json', '**/*.tgz') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
       - name: Read the package version
