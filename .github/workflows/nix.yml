@@ -33,7 +33,7 @@ jobs:
             runner: ubuntu-latest
             desktop: false
           - system: aarch64-darwin
-            runner: macos-latest
+            runner: macos-15
             desktop: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
