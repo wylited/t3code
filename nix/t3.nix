@@ -4,6 +4,7 @@
   src,
   pnpmDeps,
   version,
+  pnpm,
 }:
 pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "t3";
