@@ -23,6 +23,13 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     pkgs.makeWrapper
   ];
 
+  # The lockfile records resolved versions for some catalog specifiers, which a
+  # frozen install rejects; the pnpm fetcher installs with --force for the same
+  # reason.
+  prePnpmInstall = ''
+    pnpmInstallFlags+=(--force)
+  '';
+
   buildPhase = ''
     runHook preBuild
     export APP_VERSION=${lib.escapeShellArg version}
