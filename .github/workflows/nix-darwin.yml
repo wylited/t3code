@@ -37,9 +37,14 @@ on:
 permissions:
   contents: read
 
+# The path filter already keeps most product pushes out of this queue. On top of
+# that, a macOS runner can take tens of minutes to appear, so cancelling the run
+# that is already waiting throws away the only head start it had. This group still
+# serializes the branch and still replaces a run that has not started, so the ref
+# ends on its newest commit; it just stops discarding one that is in flight.
 concurrency:
   group: nix-darwin-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
